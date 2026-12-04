@@ -12,6 +12,23 @@ const chromium = require('@sparticuz/chromium');
 const { scrapeSource } = require('./scraper');
 const { aiExtractMany } = require('./ai-fallback');
 
+// Corrected pages for sources whose old links were 404s.
+const URL_OVERRIDES = {
+  rvh: 'https://www.rvh.on.ca/areas-of-care/emergency-services/',
+  'stevenson-memorial': 'https://smh-predict.oculys.com',
+  'brant-chs': 'https://www.bchsys.org/en/care-services/wait-times.aspx',
+};
+
+// Backup pages (third-party site ERstat, which republishes hospital-posted waits).
+// Only tried when the hospital's own page gave nothing. Delete an entry to turn it off.
+const BACKUP_URLS = {
+  'bluewater-health': 'https://erstat.ca/hospitals/on/bluewater-health',
+  'sault-area': 'https://erstat.ca/hospitals/on/sault-area-hospital',
+  rvh: 'https://erstat.ca/hospitals/on/royal-victoria-regional-health-centre',
+  'stevenson-memorial': 'https://erstat.ca/hospitals/on/stevenson-memorial-hospital',
+  'brant-chs': 'https://erstat.ca/hospitals/on/brantford-general-hospital',
+};
+
 function init() {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
   if (raw) {
@@ -45,7 +62,7 @@ async function main() {
   });
   await cleanup.commit();
 
-  const sources = withExtractors(SOURCES);
+  const sources = withExtractors(SOURCES).map((s) => (URL_OVERRIDES[s.id] ? { ...s, url: URL_OVERRIDES[s.id] } : s));
 
   const needsBrowser = sources.some((s) => EXTRACTORS[s.id] && !EXTRACTORS[s.id].direct && s.parserType !== 'static');
   if (needsBrowser) {
@@ -105,6 +122,26 @@ async function main() {
         console.log(`AI ${sources[i].id}: no live wait time found on the page.`);
       }
     });
+
+    // ---- Backup pass: sources still empty that have a backup page ----
+    const stillIdx = results
+      .map((x, i) => i)
+      .filter((i) => (results[i].status === 'rejected' || !results[i].value) && BACKUP_URLS[sources[i].id]);
+    if (stillIdx.length) {
+      console.log(`Backup pass: trying ${stillIdx.length} sources via backup pages...`);
+      const backupSources = stillIdx.map((i) => ({ ...sources[i], url: BACKUP_URLS[sources[i].id] }));
+      const backupResults = await aiExtractMany(backupSources);
+      stillIdx.forEach((i) => {
+        const b = backupResults.get(sources[i].id);
+        if (Array.isArray(b)) {
+          results[i] = { status: 'fulfilled', value: b.map((x) => ({ ...x, raw: `via ERstat | ${x.raw}` })) };
+        } else if (b instanceof Error) {
+          console.warn(`BACKUP ${sources[i].id}: ${b.message}`);
+        } else {
+          console.log(`BACKUP ${sources[i].id}: nothing found.`);
+        }
+      });
+    }
   } else {
     console.log('AI fallback skipped (no GEMINI_API_KEY, or not the hourly slot).');
   }
