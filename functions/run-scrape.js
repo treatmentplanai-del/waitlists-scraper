@@ -1,11 +1,7 @@
 /**
  * Standalone runner for GitHub Actions (or your own PC).
- * Same logic as runAllScrapers() in index.js, but with no Cloud Functions
- * dependency, so it works on the free Firebase Spark plan.
- *
- * Auth: reads the service account JSON from the FIREBASE_SERVICE_ACCOUNT
- * environment variable (the GitHub secret). For local testing you can instead
- * set GOOGLE_APPLICATION_CREDENTIALS to the path of the key file.
+ * Exact extractors run first. Sources they can't read fall back to Gemini
+ * (only if GEMINI_API_KEY is set, and only about once an hour).
  */
 const { initializeApp, cert, applicationDefault } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
@@ -14,6 +10,7 @@ const { SOURCES } = require('./config/sources');
 const { withExtractors, EXTRACTORS } = require('./extractors');
 const chromium = require('@sparticuz/chromium');
 const { scrapeSource } = require('./scraper');
+const { aiExtractMany } = require('./ai-fallback');
 
 function init() {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
@@ -31,17 +28,20 @@ function init() {
   return getFirestore();
 }
 
+/** AI runs on manual runs, and otherwise only in the first 15 minutes of each hour. */
+function aiShouldRun() {
+  if (!process.env.GEMINI_API_KEY) return false;
+  if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') return true;
+  return new Date().getUTCMinutes() < 15;
+}
+
 async function main() {
   const db = init();
   const sources = withExtractors(SOURCES);
 
-  // Only fetch sources that actually have an extractor. Unmapped ones are
-  // recorded as NOT_MAPPED without launching a browser (faster, no wasted work).
-  const needsBrowser = sources.some((s) => EXTRACTORS[s.id] && s.parserType !== 'static');
+  const needsBrowser = sources.some((s) => EXTRACTORS[s.id] && !EXTRACTORS[s.id].direct && s.parserType !== 'static');
   if (needsBrowser) {
-    // Extract the Chromium binary ONCE, before any parallel launches. Launching
-    // several browsers at once while it is still being unpacked causes the
-    // "spawn ETXTBSY" error.
+    // Extract Chromium ONCE before any parallel launches (avoids "spawn ETXTBSY").
     await chromium.executablePath();
   }
 
@@ -51,7 +51,7 @@ async function main() {
     } catch (err) {
       if (/ETXTBSY/.test(err.message)) {
         await new Promise((r) => setTimeout(r, 3000));
-        return scrapeSource(source); // one retry
+        return scrapeSource(source);
       }
       throw err;
     }
@@ -68,7 +68,7 @@ async function main() {
         if (!EXTRACTORS[source.id]) {
           throw new Error(`NOT_MAPPED: "${source.id}" (${source.url}) has no selector yet.`);
         }
-            const ex = EXTRACTORS[source.id];
+        const ex = EXTRACTORS[source.id];
         results[i] = {
           status: 'fulfilled',
           value: ex.direct ? await ex(null, source) : await scrapeWithRetry(source),
@@ -79,6 +79,25 @@ async function main() {
     }
   }
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+
+  // ---- AI fallback for anything the exact extractors couldn't read ----
+  if (aiShouldRun()) {
+    const failedIdx = results.map((r, i) => i).filter((i) => results[i].status === 'rejected' || !results[i].value);
+    const maxAi = parseInt(process.env.AI_MAX_SOURCES || '28', 10);
+    const toAsk = failedIdx.slice(0, maxAi).map((i) => sources[i]);
+    console.log(`AI fallback: asking Gemini about ${toAsk.length} sources...`);
+    const aiResults = await aiExtractMany(toAsk);
+    failedIdx.forEach((i) => {
+      const ai = aiResults.get(sources[i].id);
+      if (Array.isArray(ai)) {
+        results[i] = { status: 'fulfilled', value: ai };
+      } else if (ai instanceof Error) {
+        console.warn(`AI ${sources[i].id}: ${ai.message}`);
+      }
+    });
+  } else {
+    console.log('AI fallback skipped (no GEMINI_API_KEY, or not the hourly slot).');
+  }
 
   const batch = db.batch();
   const now = FieldValue.serverTimestamp();
@@ -137,7 +156,7 @@ async function main() {
 }
 
 main().then(
-  () => process.exit(0), // exit explicitly so lingering handles don't hang the job
+  () => process.exit(0),
   (err) => {
     console.error(err);
     process.exit(1);
