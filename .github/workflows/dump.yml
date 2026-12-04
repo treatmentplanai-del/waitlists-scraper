@@ -1,0 +1,24 @@
+name: Dump pages
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        working-directory: functions
+        run: npm install --no-audit --no-fund
+      - name: Dump pages
+        working-directory: functions
+        run: node dump-pages.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dump-report
+          path: functions/dump-report.md
