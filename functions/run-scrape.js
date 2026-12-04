@@ -37,6 +37,14 @@ function aiShouldRun() {
 
 async function main() {
   const db = init();
+  // Clean-up: remove AI readings of 0 minutes from earlier runs (they were page-not-loaded errors).
+  const zeroDocs = await db.collection('waitTimes').where('waitMinutes', '==', 0).get();
+  const cleanup = db.batch();
+  zeroDocs.forEach((d) => {
+    if (String(d.data().rawText || '').startsWith('AI:')) cleanup.delete(d.ref);
+  });
+  await cleanup.commit();
+
   const sources = withExtractors(SOURCES);
 
   const needsBrowser = sources.some((s) => EXTRACTORS[s.id] && !EXTRACTORS[s.id].direct && s.parserType !== 'static');
