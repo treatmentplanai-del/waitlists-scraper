@@ -96,11 +96,18 @@ async function aiExtractMany(sources) {
   });
   try {
     for (const source of sources) {
-      try {
-        results.set(source.id, await aiExtractOne(browser, source));
-      } catch (e) {
-        results.set(source.id, e);
+      let out;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          out = await aiExtractOne(browser, source);
+          break;
+        } catch (e) {
+          out = e;
+          if (!/HTTP (503|429)/.test(e.message)) break;
+          await new Promise((r) => setTimeout(r, 15000 * attempt));
+        }
       }
+      results.set(source.id, out);
       await new Promise((r) => setTimeout(r, 6000)); // stay under per-minute limits
     }
   } finally {
