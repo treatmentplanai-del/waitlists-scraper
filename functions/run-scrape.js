@@ -93,6 +93,8 @@ async function main() {
         results[i] = { status: 'fulfilled', value: ai };
       } else if (ai instanceof Error) {
         console.warn(`AI ${sources[i].id}: ${ai.message}`);
+      } else {
+        console.log(`AI ${sources[i].id}: no live wait time found on the page.`);
       }
     });
   } else {
@@ -151,7 +153,7 @@ async function main() {
     });
   });
 
-    await batch.commit();
+  await batch.commit();
   console.log(`Done: ${okCount} hospitals updated, ${failCount} sources failed/empty.`);
 
   console.log('\n===== RESULTS BY SOURCE =====');
