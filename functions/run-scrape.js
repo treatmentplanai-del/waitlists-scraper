@@ -151,8 +151,22 @@ async function main() {
     });
   });
 
-  await batch.commit();
+    await batch.commit();
   console.log(`Done: ${okCount} hospitals updated, ${failCount} sources failed/empty.`);
+
+  console.log('\n===== RESULTS BY SOURCE =====');
+  results.forEach((result, i) => {
+    const s = sources[i];
+    if (result.status === 'rejected' || !result.value) {
+      console.log(`NONE   | ${s.id} | ${s.url}`);
+      return;
+    }
+    const rows = Array.isArray(result.value)
+      ? result.value
+      : s.hospitals.map((h) => ({ hospital: h, waitMinutes: result.value.waitMinutes, raw: result.value.raw }));
+    rows.forEach((r) => console.log(`${r.waitMinutes} min | ${r.hospital} | ${String(r.raw || '').slice(0, 80)} | ${s.url}`));
+  });
+  console.log('===== END RESULTS =====\n');
 }
 
 main().then(
