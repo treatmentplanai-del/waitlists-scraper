@@ -10,9 +10,9 @@ const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
-/** Accept only whole-number minutes from 0 to 24h. Anything else is rejected. */
+/** Accept only whole-number minutes from 1 to 24h. 0 is rejected (usually a page still loading). */
 function validMinutes(v) {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1440;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 1440;
 }
 
 /** Turn Gemini's JSON answer into rows, keeping only hospitals we asked about. */
@@ -42,9 +42,14 @@ async function askGemini(source, text, screenshotB64) {
   const prompt =
     `You read hospital emergency department web pages.\n` +
     `Page: ${source.url}\nHospitals to find: ${source.hospitals.join('; ')}\n\n` +
-    `For each hospital, give the CURRENT live ER wait time in minutes (convert hours to minutes). ` +
-    `Use null if the page shows no current live wait time for that hospital. ` +
-    `Do NOT use averages, 30-day predictions, "closed" notices, or opening hours. Never guess.\n` +
+    `For each hospital, give the CURRENT live ER wait time in minutes (convert hours to minutes, e.g. 5.1 hours = 306).\n` +
+    `Rules:\n` +
+    `- Use null if the page shows no current live wait time for that hospital.\n` +
+    `- Do NOT use 30-day averages, historical charts, predictions, patient counts, "closed" notices, or opening hours. Never guess.\n` +
+    `- If the page shows a range (e.g. "1 hr 30 min to 2 hr 45 min"), return the midpoint in minutes.\n` +
+    `- On thp.ca pages, use the number under "ESTIMATED WAIT TIME TO SEE A DOCTOR", NOT the patient-count gauge. A value of 0 means the page has not finished loading: return null.\n` +
+    `- On sunnybrook.ca, use the time in "the majority will be seen within ...".\n` +
+    `- Never return 0 unless the page clearly says there is no wait.\n` +
     `Reply ONLY with JSON: {"hospitals":[{"hospital":"<exact name>","waitMinutes":<number or null>,"evidence":"<short quote from the page>"}]}\n\n` +
     `Visible page text:\n${text}`;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
@@ -69,9 +74,9 @@ async function aiExtractOne(browser, source) {
   const page = await browser.newPage();
   try {
     await page.setUserAgent(UA);
-    await page.setViewport({ width: 1280, height: 1600 });
+    await page.setViewport({ width: 1280, height: 2400 });
     await page.goto(source.url, { waitUntil: 'networkidle2', timeout: 30000 });
-    await new Promise((r) => setTimeout(r, 4000));
+    await new Promise((r) => setTimeout(r, 9000)); // let animated counters and late widgets finish
     const text = (await page.evaluate(() => document.body.innerText)).replace(/\n{2,}/g, '\n').slice(0, 8000);
     const shot = await page.screenshot({ type: 'jpeg', quality: 60 });
     const answer = await askGemini(source, text, Buffer.from(shot).toString('base64'));
@@ -97,7 +102,7 @@ async function aiExtractMany(sources) {
   try {
     for (const source of sources) {
       let out;
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= 4; attempt++) {
         try {
           out = await aiExtractOne(browser, source);
           break;
