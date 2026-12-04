@@ -68,7 +68,11 @@ async function main() {
         if (!EXTRACTORS[source.id]) {
           throw new Error(`NOT_MAPPED: "${source.id}" (${source.url}) has no selector yet.`);
         }
-        results[i] = { status: 'fulfilled', value: await scrapeWithRetry(source) };
+            const ex = EXTRACTORS[source.id];
+        results[i] = {
+          status: 'fulfilled',
+          value: ex.direct ? await ex(null, source) : await scrapeWithRetry(source),
+        };
       } catch (err) {
         results[i] = { status: 'rejected', reason: err };
       }
