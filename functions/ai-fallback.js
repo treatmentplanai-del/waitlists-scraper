@@ -32,7 +32,7 @@ function parseAnswer(answerText, hospitals) {
     rows.push({
       hospital,
       waitMinutes: Math.round(item.waitMinutes),
-      raw: `AI: ${String(item.evidence || '').slice(0, 120)}`,
+      raw: `AI: ${String(item.evidence || '').slice(0, 160)}`,
     });
   }
   return rows.length ? rows : null;
@@ -47,7 +47,9 @@ async function askGemini(source, text, screenshotB64) {
     `- Use null if the page shows no current live wait time for that hospital.\n` +
     `- Do NOT use 30-day averages, historical charts, predictions, patient counts, "closed" notices, or opening hours. Never guess.\n` +
     `- If the page shows a range (e.g. "1 hr 30 min to 2 hr 45 min"), return the midpoint in minutes.\n` +
-    `- On thp.ca pages, use the number under "ESTIMATED WAIT TIME TO SEE A DOCTOR" (e.g. "5.1 hours"), NOT the patient-count gauge. Look at the screenshot too.\n` +
+    `- On thp.ca pages, read the number under "ESTIMATED WAIT TIME TO SEE A DOCTOR" (e.g. "5.1 hours") from the SCREENSHOT only. The page text shows 0 before the counter animates, so ignore it. Do NOT use the patient-count gauge.\n` +
+    `- On erstat.ca pages, use the hospital's POSTED wait (e.g. "Hospital posts 5h 3m to see a doctor"). If no posted wait appears, use the main live wait figure for that hospital. Do NOT use forecasts or "if you leave now" estimates.\n` +
+    `- The "evidence" field must be the exact text from the page that contains the wait time itself (with its number), not an address or heading.\n` +
     `- On sunnybrook.ca, use the time in "the majority will be seen within ...".\n` +
     `- Never return 0 unless the page clearly says there is no wait.\n` +
     `Reply ONLY with JSON: {"hospitals":[{"hospital":"<exact name>","waitMinutes":<number or null>,"evidence":"<short quote from the page>"}]}\n\n` +
@@ -99,7 +101,12 @@ async function aiExtractOne(browser, source) {
       window.scrollTo(0, 0);
     });
     await new Promise((r) => setTimeout(r, 9000)); // let animated counters and late widgets finish
-    const text = await pageText(page);
+    let text = await pageText(page);
+    if (text.length < 1500) {
+      // Very short page: a widget probably hasn't loaded yet. Wait longer and read again.
+      await new Promise((r) => setTimeout(r, 12000));
+      text = await pageText(page);
+    }
     const shot = await page.screenshot({ type: 'jpeg', quality: 60 });
     const answer = await askGemini(source, text, Buffer.from(shot).toString('base64'));
     const rows = parseAnswer(answer, source.hospitals);
