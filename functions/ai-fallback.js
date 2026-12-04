@@ -47,7 +47,7 @@ async function askGemini(source, text, screenshotB64) {
     `- Use null if the page shows no current live wait time for that hospital.\n` +
     `- Do NOT use 30-day averages, historical charts, predictions, patient counts, "closed" notices, or opening hours. Never guess.\n` +
     `- If the page shows a range (e.g. "1 hr 30 min to 2 hr 45 min"), return the midpoint in minutes.\n` +
-    `- On thp.ca pages, use the number under "ESTIMATED WAIT TIME TO SEE A DOCTOR", NOT the patient-count gauge. A value of 0 means the page has not finished loading: return null.\n` +
+    `- On thp.ca pages, use the number under "ESTIMATED WAIT TIME TO SEE A DOCTOR" (e.g. "5.1 hours"), NOT the patient-count gauge. Look at the screenshot too.\n` +
     `- On sunnybrook.ca, use the time in "the majority will be seen within ...".\n` +
     `- Never return 0 unless the page clearly says there is no wait.\n` +
     `Reply ONLY with JSON: {"hospitals":[{"hospital":"<exact name>","waitMinutes":<number or null>,"evidence":"<short quote from the page>"}]}\n\n` +
@@ -70,17 +70,46 @@ async function askGemini(source, text, screenshotB64) {
   return answer;
 }
 
+/** Visible text from the main page AND every iframe (many wait-time widgets live in iframes). */
+async function pageText(page) {
+  const parts = [];
+  for (const frame of page.frames()) {
+    try {
+      const t = await frame.evaluate(() => (document.body ? document.body.innerText : ''));
+      if (t && t.trim()) parts.push(t);
+    } catch (e) {
+      /* frame not readable, skip */
+    }
+  }
+  return parts.join('\n--- frame ---\n').replace(/\n{2,}/g, '\n').slice(0, 12000);
+}
+
 async function aiExtractOne(browser, source) {
   const page = await browser.newPage();
   try {
     await page.setUserAgent(UA);
     await page.setViewport({ width: 1280, height: 2400 });
     await page.goto(source.url, { waitUntil: 'networkidle2', timeout: 30000 });
+    // Scroll through the page so lazy widgets and count-up animations start.
+    await page.evaluate(async () => {
+      for (let y = 0; y < document.body.scrollHeight; y += 600) {
+        window.scrollTo(0, y);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      window.scrollTo(0, 0);
+    });
     await new Promise((r) => setTimeout(r, 9000)); // let animated counters and late widgets finish
-    const text = (await page.evaluate(() => document.body.innerText)).replace(/\n{2,}/g, '\n').slice(0, 8000);
+    const text = await pageText(page);
     const shot = await page.screenshot({ type: 'jpeg', quality: 60 });
     const answer = await askGemini(source, text, Buffer.from(shot).toString('base64'));
-    return parseAnswer(answer, source.hospitals);
+    const rows = parseAnswer(answer, source.hospitals);
+    if (!rows) {
+      // Diagnostics: show what the AI saw so we can tell "nothing there" from "couldn't load it".
+      console.log(
+        `AI-DEBUG ${source.id}: page text ${text.length} chars: ${text.replace(/\s+/g, ' ').slice(0, 400)} || GEMINI SAID: ${answer.replace(/\s+/g, ' ').slice(0, 300)}`
+      );
+    }
+    return rows;
   } finally {
     await page.close().catch(() => {});
   }
