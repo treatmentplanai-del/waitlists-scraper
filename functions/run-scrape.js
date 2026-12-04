@@ -11,7 +11,8 @@ const { initializeApp, cert, applicationDefault } = require('firebase-admin/app'
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
 const { SOURCES } = require('./config/sources');
-const { withExtractors } = require('./extractors');
+const { withExtractors, EXTRACTORS } = require('./extractors');
+const chromium = require('@sparticuz/chromium');
 const { scrapeSource } = require('./scraper');
 
 function init() {
@@ -34,9 +35,29 @@ async function main() {
   const db = init();
   const sources = withExtractors(SOURCES);
 
-  // Limit concurrency: several headless Chromium instances at once can
-  // exhaust a small runner's memory.
-  const CONCURRENCY = 4;
+  // Only fetch sources that actually have an extractor. Unmapped ones are
+  // recorded as NOT_MAPPED without launching a browser (faster, no wasted work).
+  const needsBrowser = sources.some((s) => EXTRACTORS[s.id] && s.parserType !== 'static');
+  if (needsBrowser) {
+    // Extract the Chromium binary ONCE, before any parallel launches. Launching
+    // several browsers at once while it is still being unpacked causes the
+    // "spawn ETXTBSY" error.
+    await chromium.executablePath();
+  }
+
+  async function scrapeWithRetry(source) {
+    try {
+      return await scrapeSource(source);
+    } catch (err) {
+      if (/ETXTBSY/.test(err.message)) {
+        await new Promise((r) => setTimeout(r, 3000));
+        return scrapeSource(source); // one retry
+      }
+      throw err;
+    }
+  }
+
+  const CONCURRENCY = 3;
   const results = new Array(sources.length);
   let next = 0;
   async function worker() {
@@ -44,7 +65,10 @@ async function main() {
       const i = next++;
       const source = sources[i];
       try {
-        results[i] = { status: 'fulfilled', value: await scrapeSource(source) };
+        if (!EXTRACTORS[source.id]) {
+          throw new Error(`NOT_MAPPED: "${source.id}" (${source.url}) has no selector yet.`);
+        }
+        results[i] = { status: 'fulfilled', value: await scrapeWithRetry(source) };
       } catch (err) {
         results[i] = { status: 'rejected', reason: err };
       }
