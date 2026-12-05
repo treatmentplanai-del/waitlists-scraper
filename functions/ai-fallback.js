@@ -86,6 +86,17 @@ async function pageText(page) {
   return parts.join('\n--- frame ---\n').replace(/\n{2,}/g, '\n').slice(0, 12000);
 }
 
+/** Click "I agree" / "Accept" / "English" style buttons that sit in front of some wait-time pages. */
+async function clickConsent(page) {
+  await page.evaluate(() => {
+    const re = /^(i\s+)?(agree|accept|accept all|accept all cookies|i understand|continue|english|ok)$/i;
+    const el = [...document.querySelectorAll('a,button,input[type=button],input[type=submit]')].find((e) =>
+      re.test(String(e.innerText || e.value || '').trim())
+    );
+    if (el) el.click();
+  });
+}
+
 async function aiExtractOne(browser, source) {
   const page = await browser.newPage();
   try {
@@ -99,6 +110,8 @@ async function aiExtractOne(browser, source) {
       });
     }
     await page.goto(source.url, { waitUntil: 'networkidle2', timeout: 30000 });
+    await clickConsent(page).catch(() => {});
+    await new Promise((r) => setTimeout(r, 3000));
     // Scroll through the page so lazy widgets and count-up animations start.
     await page.evaluate(async () => {
       for (let y = 0; y < document.body.scrollHeight; y += 600) {
@@ -111,11 +124,7 @@ async function aiExtractOne(browser, source) {
     let text = await pageText(page);
     if (text.length < 1500) {
       // Very short page: a widget probably hasn't loaded yet. Wait longer and read again.
-      // Some pages ask you to pick a language first (e.g. Blanche River's ER clock): click "English".
-      await page.evaluate(() => {
-        const el = [...document.querySelectorAll('a,button')].find((e) => /^english$/i.test((e.innerText || '').trim()));
-        if (el) el.click();
-      });
+      await clickConsent(page).catch(() => {}); // e.g. language gate or agree button
       await new Promise((r) => setTimeout(r, 12000));
       text = await pageText(page);
     }
