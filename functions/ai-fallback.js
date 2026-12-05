@@ -48,7 +48,7 @@ async function askGemini(source, text, screenshotB64) {
     `- Do NOT use 30-day averages, historical charts, predictions, patient counts, "closed" notices, or opening hours. Never guess.\n` +
     `- If the page shows a range (e.g. "1 hr 30 min to 2 hr 45 min"), return the midpoint in minutes.\n` +
     `- On thp.ca pages, read the number under "ESTIMATED WAIT TIME TO SEE A DOCTOR" (e.g. "5.1 hours") from the SCREENSHOT only. The page text shows 0 before the counter animates, so ignore it. Do NOT use the patient-count gauge.\n` +
-    `- On erstat.ca pages, use the hospital's POSTED wait (e.g. "Hospital posts 5h 3m to see a doctor"). If no posted wait appears, use the main live wait figure for that hospital. Do NOT use forecasts or "if you leave now" estimates.\n` +
+    `- On erstat.ca pages, use ONLY the hospital's POSTED wait, shown as text like "Hospital posts 5h 3m to see a doctor". If that text is not on the page, return null. Never use ERstat's own estimates, averages, forecasts, or city-wide figures.\n` +
     `- The "evidence" field must be the exact text from the page that contains the wait time itself (with its number), not an address or heading.\n` +
     `- On sunnybrook.ca, use the time in "the majority will be seen within ...".\n` +
     `- Never return 0 unless the page clearly says there is no wait.\n` +
@@ -91,6 +91,13 @@ async function aiExtractOne(browser, source) {
   try {
     await page.setUserAgent(UA);
     await page.setViewport({ width: 1280, height: 2400 });
+    const thpRequests = [];
+    if (source.url.includes('thp.ca')) {
+      page.on('response', (r) => {
+        const u = r.url();
+        if (/json|api|wait|ed/i.test(u)) thpRequests.push(`${r.status()} ${u.slice(0, 140)}`);
+      });
+    }
     await page.goto(source.url, { waitUntil: 'networkidle2', timeout: 30000 });
     // Scroll through the page so lazy widgets and count-up animations start.
     await page.evaluate(async () => {
@@ -104,10 +111,21 @@ async function aiExtractOne(browser, source) {
     let text = await pageText(page);
     if (text.length < 1500) {
       // Very short page: a widget probably hasn't loaded yet. Wait longer and read again.
+      // Some pages ask you to pick a language first (e.g. Blanche River's ER clock): click "English".
+      await page.evaluate(() => {
+        const el = [...document.querySelectorAll('a,button')].find((e) => /^english$/i.test((e.innerText || '').trim()));
+        if (el) el.click();
+      });
       await new Promise((r) => setTimeout(r, 12000));
       text = await pageText(page);
     }
     const shot = await page.screenshot({ type: 'jpeg', quality: 60 });
+    if (source.url.includes('thp.ca')) {
+      const html = await page.content();
+      const k = html.indexOf('ESTIMATED WAIT TIME');
+      console.log(`THP-DEBUG html near wait box: ${html.slice(Math.max(0, k - 200), k + 1500).replace(/\s+/g, ' ')}`);
+      console.log(`THP-DEBUG requests: ${thpRequests.slice(0, 40).join(' , ')}`);
+    }
     const answer = await askGemini(source, text, Buffer.from(shot).toString('base64'));
     const rows = parseAnswer(answer, source.hospitals);
     if (!rows) {
