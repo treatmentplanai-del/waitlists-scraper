@@ -1,7 +1,7 @@
 /**
  * Standalone runner for GitHub Actions (or your own PC).
  * Exact extractors run first. Sources they can't read fall back to Gemini
- * (only if GEMINI_API_KEY is set, and only about once an hour).
+ * (every run, for sources that have produced numbers before).
  */
 const { initializeApp, cert, applicationDefault } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
@@ -17,6 +17,12 @@ const URL_OVERRIDES = {
   rvh: 'https://www.rvh.on.ca/areas-of-care/emergency-services/',
   'stevenson-memorial': 'https://smh-predict.oculys.com',
   'brant-chs': 'https://www.bchsys.org/en/care-services/wait-times.aspx',
+  'niagara-health': 'https://www.niagarahealth.on.ca/site/waiting-times',
+  'health-sciences-north': 'https://hsn-predict.oculys.com/',
+  'oak-valley-uxbridge': 'https://www.oakvalleyhealth.ca/emergency-wait-times-at-uxbridge-hospital/',
+  'west-parry-sound': 'https://wpshc-predict.oculys.com/',
+  'ross-memorial': 'https://rmh-predict.oculys.com',
+  'lhsc-childrens': 'https://lhsc.on.ca/emergency-department/childrens-hospital-emergency-department-wait-times',
 };
 
 // Backup pages (third-party site ERstat, which republishes hospital-posted waits).
@@ -45,11 +51,22 @@ function init() {
   return getFirestore();
 }
 
-/** AI runs on manual runs, and otherwise only in the first 15 minutes of each hour. */
+// Sources with no known live wait page. Skipped on most runs to save time; re-checked once a day.
+const AI_SKIP = ['sickkids', 'ckha'];
+
+/** AI runs on manual runs, and otherwise whenever the minute is inside the window. 60 = every run (every 15 min). */
 function aiShouldRun() {
   if (!process.env.GEMINI_API_KEY) return false;
   if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') return true;
-  return new Date().getUTCMinutes() < 15;
+  const windowMin = parseInt(process.env.AI_WINDOW_MINUTES || '60', 10); // use 15 for about once an hour
+  return new Date().getUTCMinutes() < windowMin;
+}
+
+/** The skipped sources are re-checked on manual runs and once a day (10:00 UTC). */
+function recheckSkipped() {
+  if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') return true;
+  const d = new Date();
+  return d.getUTCHours() === 10 && d.getUTCMinutes() < 15;
 }
 
 async function main() {
@@ -107,7 +124,10 @@ async function main() {
 
   // ---- AI fallback for anything the exact extractors couldn't read ----
   if (aiShouldRun()) {
-    const failedIdx = results.map((r, i) => i).filter((i) => results[i].status === 'rejected' || !results[i].value);
+    const failedIdx = results
+      .map((r, i) => i)
+      .filter((i) => results[i].status === 'rejected' || !results[i].value)
+      .filter((i) => recheckSkipped() || !AI_SKIP.includes(sources[i].id));
     const maxAi = parseInt(process.env.AI_MAX_SOURCES || '28', 10);
     const toAsk = failedIdx.slice(0, maxAi).map((i) => sources[i]);
     console.log(`AI fallback: asking Gemini about ${toAsk.length} sources...`);
@@ -143,7 +163,7 @@ async function main() {
       });
     }
   } else {
-    console.log('AI fallback skipped (no GEMINI_API_KEY, or not the hourly slot).');
+    console.log('AI fallback skipped (no GEMINI_API_KEY, or outside the AI time window).');
   }
 
   const batch = db.batch();
