@@ -51,6 +51,35 @@ function init() {
   return getFirestore();
 }
 
+/** Convert text like "2 hr 7 min", "5.5 hrs", "45 minutes" to minutes (or null). */
+function durationToMinutes(str) {
+  const h = str.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/i);
+  const m = str.match(/(\d+)\s*(?:m|min|mins|minute|minutes)\b/i);
+  if (!h && !m) return null;
+  return Math.round((h ? parseFloat(h[1]) * 60 : 0) + (m ? parseInt(m[1], 10) : 0));
+}
+
+/**
+ * Tidy an AI-read row:
+ *  - a range like "2 hr 7 min to 3 hr 44 min" always becomes its midpoint
+ *  - a value like "7+ hrs" is stored as the number but flagged isMinimum
+ */
+function normalizeAiRow(row) {
+  const evidence = String(row.raw || '').replace(/^AI:\s*/i, '');
+  const out = { ...row };
+  const parts = evidence.split(/\s+to\s+/i);
+  if (parts.length === 2) {
+    const a = durationToMinutes(parts[0]);
+    const b = durationToMinutes(parts[1]);
+    if (a != null && b != null && b >= a) {
+      out.waitMinutes = Math.round((a + b) / 2);
+      out.raw = `${row.raw} (midpoint)`;
+    }
+  }
+  if (/\d\s*\+/.test(evidence)) out.isMinimum = true;
+  return out;
+}
+
 // Sources with no known live wait page. Skipped on most runs to save time; re-checked once a day.
 const AI_SKIP = ['sickkids', 'ckha'];
 
@@ -135,7 +164,7 @@ async function main() {
     failedIdx.forEach((i) => {
       const ai = aiResults.get(sources[i].id);
       if (Array.isArray(ai)) {
-        results[i] = { status: 'fulfilled', value: ai };
+        results[i] = { status: 'fulfilled', value: ai.map(normalizeAiRow) };
       } else if (ai instanceof Error) {
         console.warn(`AI ${sources[i].id}: ${ai.message}`);
       } else {
@@ -154,7 +183,7 @@ async function main() {
       stillIdx.forEach((i) => {
         const b = backupResults.get(sources[i].id);
         if (Array.isArray(b)) {
-          results[i] = { status: 'fulfilled', value: b.map((x) => ({ ...x, raw: `via ERstat | ${x.raw}` })) };
+          results[i] = { status: 'fulfilled', value: b.map(normalizeAiRow).map((x) => ({ ...x, raw: `via ERstat | ${x.raw}` })) };
         } else if (b instanceof Error) {
           console.warn(`BACKUP ${sources[i].id}: ${b.message}`);
         } else {
@@ -210,6 +239,7 @@ async function main() {
           sourceUrl: source.url,
           waitMinutes: row.waitMinutes,
           rawText: row.raw || null,
+          isMinimum: row.isMinimum === true,
           lastUpdated: now,
         },
         { merge: true }
