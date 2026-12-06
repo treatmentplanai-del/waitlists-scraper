@@ -47,14 +47,16 @@ const EXTRACTORS = {
     return rows.length ? rows : null;
   },
 
-  // Page text: "University Hospital ... Current wait time: 6 Hours", "Victoria Hospital ... 7.75 Hours"
+  // Page text: "University Hospital Emergency Department Current wait time: 6 Hours", "Victoria Hospital ... 7.75 Hours"
   'lhsc-adult': ($, source) => {
     const text = pageText($);
     const rows = [];
     for (const key of ['university', 'victoria']) {
-      const m = text.match(
-        new RegExp(key + '\\s+Hospital[^]*?Current wait time:\\s*([\\d.]+)\\s*(Hours?|Minutes?)', 'i')
-      );
+      const tail = '\\s*Current wait time:\\s*([\\d.]+)\\s*(Hours?|Minutes?)';
+      // Strict first: the name must sit right before its own "Current wait time".
+      const m =
+        text.match(new RegExp(key + '\\s+Hospital\\s+Emergency Department' + tail, 'i')) ||
+        text.match(new RegExp(key + '\\s+Hospital[\\s\\S]{0,15}?' + tail.trimStart(), 'i'));
       const hospital = hospitalFor(source, key);
       if (!m || !hospital) continue;
       const n = parseFloat(m[1]);
