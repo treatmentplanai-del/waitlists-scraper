@@ -1,3 +1,4 @@
+const cheerio = require('cheerio');
 const { firstNumber } = require('./scraper');
 
 function notYetMapped(source) {
@@ -33,8 +34,12 @@ function hospitalFor(source, keyword) {
 }
 
 const EXTRACTORS = {
+  // Halton's numbers are in the plain page HTML, so fetch it directly (no browser).
   // Page text: "georgetown05 Hour(s) and 48 Minute(s)milton02 Hour(s) and 33 Minute(s)..."
-  'halton-healthcare': ($, source) => {
+  'halton-healthcare': direct(async (_$, source) => {
+    const res = await fetch(source.url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${source.url}`);
+    const $ = cheerio.load(await res.text());
     const text = pageText($);
     const rows = [];
     for (const key of ['georgetown', 'milton', 'oakville']) {
@@ -45,9 +50,9 @@ const EXTRACTORS = {
       if (sane(mins)) rows.push({ hospital, waitMinutes: mins, raw: m[0] });
     }
     return rows.length ? rows : null;
-  },
+  }),
 
-  // Page text: "University Hospital Emergency Department Current wait time: 6 Hours", "Victoria Hospital ... 7.75 Hours"
+  // Page text: "University Hospital ... Current wait time: 6 Hours", "Victoria Hospital ... 7.75 Hours"
   'lhsc-adult': ($, source) => {
     const text = pageText($);
     const rows = [];
